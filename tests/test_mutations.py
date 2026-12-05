@@ -6,6 +6,7 @@ from unittest.mock import patch
 from .support import load_plugin
 from .test_foundation import Transport
 from .test_calendar import calendar_session
+from .test_calendar import event_read
 from .test_mail import get_response, response
 
 PACKAGE = load_plugin()
@@ -148,9 +149,9 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(len(transport.calls), 3)
 
     def test_calendar_create_scheduling_default_and_rights(self):
-        _, calendar, transport = self.operations(get_response("Calendar", [{"id": "c", "myRights": {"mayWriteAll": True}}]), set_response("CalendarEvent", created={"event": {"id": "e"}}), get_response("CalendarEvent", [{"id": "e", "title": "Dentist"}]))
+        _, calendar, transport = self.operations(get_response("Calendar", [{"id": "c", "myRights": {"mayWriteAll": True}}]), set_response("CalendarEvent", created={"event": {"id": "e"}}), *event_read({"id": "e", "title": "Dentist"}))
         result = calendar.create_event("c", "Dentist", "2026-10-01T10:00:00", "PT1H")
-        request = json.loads(transport.calls[-2][3])["methodCalls"][0][1]
+        request = next(json.loads(call[3])["methodCalls"][0][1] for call in transport.calls[1:] if json.loads(call[3])["methodCalls"][0][0] == "CalendarEvent/set")
         self.assertFalse(request["sendSchedulingMessages"])
         self.assertEqual(request["create"]["event"]["timeZone"], "Europe/Zurich")
         self.assertTrue(result["data"]["success"])

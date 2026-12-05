@@ -29,6 +29,12 @@ def occurrence(identifier="e", utc_start="2026-10-01T08:00:00Z", utc_end="2026-1
     return {"id": identifier, "utcStart": utc_start, "utcEnd": utc_end, "freeBusyStatus": "busy", **kwargs}
 
 
+def event_read(item):
+    projection = {key: value for key, value in item.items() if key != "recurrenceOverrides"}
+    return (get_response("CalendarEvent", [projection]),
+            get_response("CalendarEvent", [{"id": item["id"], "recurrenceOverrides": item.get("recurrenceOverrides")}]))
+
+
 class CalendarTests(unittest.TestCase):
     def calendar(self, *responses):
         transport = Transport(calendar_session(), *responses)
@@ -58,16 +64,49 @@ class CalendarTests(unittest.TestCase):
         query = json.loads(transport.calls[1][3])["methodCalls"][0][1]
         self.assertTrue(query["expandRecurrences"])
         self.assertEqual(query["timeZone"], "Europe/Zurich")
-        self.assertEqual(query["filter"]["conditions"][0], {"after": "2026-10-01T02:00:00"})
-        self.assertIn("utcEnd", json.loads(transport.calls[2][3])["methodCalls"][0][1]["properties"])
+        self.assertEqual(query["filter"], {"after": "2026-10-01T02:00:00", "before": "2026-10-02T02:00:00",
+                                           "inCalendar": "c", "text": "dentist"})
+        properties = json.loads(transport.calls[2][3])["methodCalls"][0][1]["properties"]
+        self.assertIn("utcEnd", properties)
+        self.assertNotIn("recurrenceOverrides", properties)
 
     def test_get_preserves_floating_and_recurrence_metadata(self):
-        item = occurrence(start="2026-10-01T10:00:00", timeZone=None, duration="PT1H", recurrenceRule={"frequency": "daily"}, recurrenceOverrides={"2026-10-02T10:00:00": {"excluded": True}})
-        calendar, _ = self.calendar(get_response("CalendarEvent", [item]))
+        item = occurrence(start="2026-10-01T10:00:00", timeZone=None, duration="PT1H", recurrenceRule={"frequency": "daily"})
+        overrides = {"id": "e", "recurrenceOverrides": {"2026-10-02T10:00:00": {"excluded": True}}}
+        calendar, transport = self.calendar(get_response("CalendarEvent", [item]), get_response("CalendarEvent", [overrides]))
         result = calendar.get_event("e")["data"]
         self.assertIsNone(result["timeZone"])
+        self.assertEqual(result["utcEnd"], "2026-10-01T09:00:00Z")
         self.assertEqual(result["recurrenceRule"]["frequency"], "daily")
         self.assertTrue(result["recurrenceOverrides"]["2026-10-02T10:00:00"]["excluded"])
+        for call in transport.calls[1:]:
+            properties = set(json.loads(call[3])["methodCalls"][0][1]["properties"])
+            self.assertFalse("recurrenceOverrides" in properties and properties & {"utcStart", "utcEnd"})
+
+    def test_multiple_calendars_paginate_selected_occurrences(self):
+        def query(ids, position):
+            return response("CalendarEvent/query", ids=ids, position=position, total=3, queryState="q")
+
+        outside = {"id": "outside", "calendarIds": {"other": True}}
+        shared = occurrence("shared", calendarIds={"a": True, "b": True})
+        last = occurrence("last", calendarIds={"b": True})
+        calendar, transport = self.calendar(query(["outside", "shared"], 0),
+            get_response("CalendarEvent", [outside, shared]), query(["last"], 2),
+            get_response("CalendarEvent", [last]), get_response("CalendarEvent", [last]))
+        page = calendar.list_events(start="2026-10-01T00:00:00Z", end="2026-10-02T00:00:00Z",
+                                    calendar_ids=["a", "b"], position=1, limit=1)
+        self.assertEqual([item["id"] for item in page["data"]], ["last"])
+        self.assertEqual(page["pagination"], {"position": 1, "next_position": None, "has_more": False,
+                                              "total": 2, "query_state": "q"})
+        membership = json.loads(transport.calls[2][3])["methodCalls"][0][1]
+        self.assertEqual(membership["properties"], ["id", "calendarIds"])
+
+    def test_get_refuses_overrides_from_a_newer_state(self):
+        calendar, _ = self.calendar(get_response("CalendarEvent", [occurrence()]),
+            response("CalendarEvent/get", list=[{"id": "e"}], notFound=[], state="changed"))
+        with self.assertRaises(JMAPError) as caught:
+            calendar.get_event("e")
+        self.assertEqual(caught.exception.code, "state_changed")
 
     def test_dst_and_timezone_input(self):
         for wall in ("2026-03-29T02:30:00", "2026-10-25T02:30:00"):

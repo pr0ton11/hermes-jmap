@@ -4,6 +4,7 @@ import unittest
 from urllib.error import URLError
 
 from .extension_support import PACKAGE, PARSE, client, requests, session, JMAPError
+from .test_calendar import event_read
 from .test_mail import response, get_response
 from .test_mutations import set_response
 
@@ -39,7 +40,7 @@ class RichCalendarTests(unittest.TestCase):
         for date in ("2026-03-29", "2026-10-25"):
             stored = event(start=date + "T00:00:00", duration="P1D", timeZone=None, showWithoutTime=True,
                            alerts={"a": {"action": "email"}}, virtualLocations={"meeting": {"uri": "https://meet.example/room"}})
-            c, transport = client(calendar(mayWriteAll=True), set_response("CalendarEvent", created={"event": {"id": "e"}}), get_response("CalendarEvent", [stored]))
+            c, transport = client(calendar(mayWriteAll=True), set_response("CalendarEvent", created={"event": {"id": "e"}}), *event_read(stored))
             result = CalendarMutations(c).create_event("c", "Meeting", date + "T00:00:00", "P1D", all_day=True,
                 reminders=[{"minutes_before": 15, "action": "email"}], virtual_locations={"meeting": {"uri": "https://meet.example/room"}})
             values = requests(transport, "CalendarEvent/set")[0]["create"]["event"]
@@ -73,8 +74,8 @@ class RichCalendarTests(unittest.TestCase):
         self.assertNotIn("private-secret", str(result))
 
     def test_personal_reminders_use_private_right_and_preserve_other_fields(self):
-        c, transport = client(get_response("CalendarEvent", [event()]), calendar(mayUpdatePrivate=True),
-                              set_response("CalendarEvent", updated={"e": None}), get_response("CalendarEvent", [event(alerts={})]))
+        c, transport = client(*event_read(event()), calendar(mayUpdatePrivate=True),
+                              set_response("CalendarEvent", updated={"e": None}), *event_read(event(alerts={})))
         result = CalendarMutations(c).update_event("e", {"reminders": []})
         request = requests(transport, "CalendarEvent/set")[0]
         self.assertEqual(request["update"], {"e": {"alerts": {}, "useDefaultAlerts": False}})
@@ -84,7 +85,7 @@ class RichCalendarTests(unittest.TestCase):
     def test_scheduling_creation_resolves_default_organizer(self):
         identities = [{"id": "self", "calendarAddress": "mailto:user@example.org", "isDefault": True}]
         c, transport = client(get_response("ParticipantIdentity", identities), calendar(mayWriteAll=True),
-                              set_response("CalendarEvent", created={"event": {"id": "e"}}), get_response("CalendarEvent", [event()]))
+                              set_response("CalendarEvent", created={"event": {"id": "e"}}), *event_read(event()))
         CalendarMutations(c).create_event("c", "Meeting", "2026-10-02T10:00:00", "PT1H", send_scheduling_messages=True,
                                           participants={"guest": {"calendarAddress": "mailto:guest@example.org", "roles": {"attendee": True}}})
         request = requests(transport, "CalendarEvent/set")[0]
@@ -117,14 +118,14 @@ class RichCalendarTests(unittest.TestCase):
     def test_rsvp_forbidden_or_nonparticipant_never_sends(self):
         for rights, participants in (({}, {"self": {"calendarAddress": "mailto:user@example.org"}}), ({"mayRSVP": True}, {"other": {"calendarAddress": "mailto:other@example.org"}})):
             c, transport = client(get_response("ParticipantIdentity", [{"id": "self", "calendarAddress": "mailto:user@example.org"}]),
-                                  get_response("CalendarEvent", [event(participants=participants)]), calendar(**rights))
+                                  *event_read(event(participants=participants)), calendar(**rights))
             with self.assertRaises(JMAPError):
                 CalendarMutations(c).respond_to_event("e", "accepted")
             self.assertFalse(requests(transport, "CalendarEvent/set"))
 
     def test_write_own_is_ownership_not_server_origin(self):
         item = event(isOrigin=True, participants={"owner": {"calendarAddress": "mailto:other@example.org", "roles": {"owner": True}}})
-        c, transport = client(get_response("CalendarEvent", [item]), calendar(mayWriteOwn=True), get_response("ParticipantIdentity", [{"id": "self", "calendarAddress": "mailto:user@example.org"}]))
+        c, transport = client(*event_read(item), calendar(mayWriteOwn=True), get_response("ParticipantIdentity", [{"id": "self", "calendarAddress": "mailto:user@example.org"}]))
         with self.assertRaises(JMAPError):
             CalendarMutations(c).update_event("e", {"title": "Changed"})
         self.assertFalse(requests(transport, "CalendarEvent/set"))
@@ -150,7 +151,7 @@ class InvitationTests(unittest.TestCase):
     def test_import_selects_uid_preserves_recurrence_and_removes_method(self):
         chosen = invitation(recurrenceRule={"frequency": "weekly"}, recurrenceOverrides={"2026-10-09T10:00:00": {"excluded": True}}, alerts={"host": {"action": "email"}}, isOrigin=True)
         c, transport = client(source_attachment(), parsed(invitation(uid="other"), chosen), response("CalendarEvent/query", ids=[], total=0, queryState="q"),
-            calendar(mayWriteAll=True), set_response("CalendarEvent", created={"invitation": {"id": "e"}}), get_response("CalendarEvent", [event(uid="meeting-uid")]))
+            calendar(mayWriteAll=True), set_response("CalendarEvent", created={"invitation": {"id": "e"}}), *event_read(event(uid="meeting-uid")))
         result = Invitations(c).import_calendar_invitation("mail", "ics", "c", "meeting-uid")
         request = requests(transport, "CalendarEvent/set")[0]
         values = request["create"]["invitation"]
@@ -173,7 +174,7 @@ class InvitationTests(unittest.TestCase):
         chosen = invitation(recurrenceOverrides={"2026-10-09T10:00:00": {
             "title": "Moved", "alerts/host": {"action": "email"}, "useDefaultAlerts": True}})
         c, transport = client(source_attachment(), parsed(chosen), response("CalendarEvent/query", ids=[], total=0, queryState="q"),
-            calendar(mayWriteAll=True), set_response("CalendarEvent", created={"invitation": {"id": "e"}}), get_response("CalendarEvent", [event()]))
+            calendar(mayWriteAll=True), set_response("CalendarEvent", created={"invitation": {"id": "e"}}), *event_read(event()))
         Invitations(c).import_calendar_invitation("mail", "ics", "c", "meeting-uid")
         values = requests(transport, "CalendarEvent/set")[0]["create"]["invitation"]
         self.assertEqual(values["recurrenceOverrides"], {"2026-10-09T10:00:00": {"title": "Moved"}})
